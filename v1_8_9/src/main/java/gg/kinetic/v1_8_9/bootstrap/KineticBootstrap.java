@@ -3,6 +3,8 @@ package gg.kinetic.v1_8_9.bootstrap;
 import gg.kinetic.core.bridge.InputCallback;
 import gg.kinetic.core.bridge.KineticBridge;
 import gg.kinetic.core.nativeos.LinuxThreadAffinity;
+import gg.kinetic.core.ui.NanoUIRenderer;
+import gg.kinetic.core.ui.menu.KineticMainMenu;
 import gg.kinetic.v1_8_9.lwjgl3.Lwjgl3WindowBridge;
 import jdk.incubator.vector.FloatVector;
 import jdk.incubator.vector.VectorSpecies;
@@ -16,6 +18,8 @@ import java.net.URL;
 
 /**
  * Primary Java 25 entry point for Kinetic Client 1.8.9.
+ * Runs the OpenGL 4.6 SDF Vector UI Renderer (Dual-Kawase Blur + Rounded-Rect SDF)
+ * and the Custom Main Menu (KineticMainMenu).
  */
 public final class KineticBootstrap {
 
@@ -67,11 +71,14 @@ public final class KineticBootstrap {
         }
 
         windowBridge.createDisplay(
-                "Kinetic Client 1.8.9 | Java 25 ZGC | OpenGL 4.6 AZDO",
+                "Kinetic Client 1.8.9 | Java 25 ZGC | OpenGL 4.6 SDF UI Engine",
                 1280,
                 720,
                 false
         );
+
+        NanoUIRenderer uiRenderer = new NanoUIRenderer();
+        KineticMainMenu mainMenu = new KineticMainMenu();
 
         windowBridge.getRawMouseHook().registerCallback(new InputCallback() {
             @Override
@@ -80,6 +87,11 @@ public final class KineticBootstrap {
 
             @Override
             public void onMouseButton(int button, int action, int mods, long timestampNanos) {
+                if (action == GLFW.GLFW_PRESS) {
+                    float mx = (float) windowBridge.getRawMouseHook().getCursorX();
+                    float my = (float) windowBridge.getRawMouseHook().getCursorY();
+                    mainMenu.onMouseClick(mx, my, button, windowBridge.getFramebufferWidth(), windowBridge.getFramebufferHeight());
+                }
             }
 
             @Override
@@ -98,7 +110,7 @@ public final class KineticBootstrap {
             }
         });
 
-        runLowLatencyRenderLoop(windowBridge);
+        runLowLatencyRenderLoop(windowBridge, uiRenderer, mainMenu);
     }
 
     private static void verifyJava25SimdPipeline() {
@@ -119,28 +131,40 @@ public final class KineticBootstrap {
         LOGGER.info("[Kinetic-SIMD] Vectorized chunk matrix pipeline verified ({} lanes per op).", SIMD_SPECIES.length());
     }
 
-    private static void runLowLatencyRenderLoop(Lwjgl3WindowBridge window) {
+    private static void runLowLatencyRenderLoop(Lwjgl3WindowBridge window, NanoUIRenderer ui, KineticMainMenu mainMenu) {
         GL11C.glClearColor(12.0f / 255.0f, 12.0f / 255.0f, 16.0f / 255.0f, 1.0f);
 
-        float cameraYaw = 0.0f;
-        float cameraPitch = 0.0f;
-        final float sensitivity = 0.15f;
+        long startTimeNanos = System.nanoTime();
+        long lastFrameNanos = startTimeNanos;
 
-        LOGGER.info("[Kinetic-Engine] Entering uncapped AZDO render loop (Press ESC to exit)...");
+        LOGGER.info("[Kinetic-Engine] Entering uncapped OpenGL 4.6 SDF UI render loop (Press ESC to exit)...");
         while (!window.shouldClose()) {
             window.pollEventsImmediate();
 
-            double rawDx = window.getRawMouseHook().consumeDeltaX();
-            double rawDy = window.getRawMouseHook().consumeDeltaY();
-            cameraYaw += (float) (rawDx * sensitivity);
-            cameraPitch = Math.clamp(cameraPitch + (float) (rawDy * sensitivity), -90.0f, 90.0f);
+            long nowNanos = System.nanoTime();
+            float timeSeconds = (nowNanos - startTimeNanos) / 1_000_000_000.0f;
+            float deltaSeconds = Math.max(0.00001f, (nowNanos - lastFrameNanos) / 1_000_000_000.0f);
+            lastFrameNanos = nowNanos;
+
+            int width = window.getFramebufferWidth();
+            int height = window.getFramebufferHeight();
+
+            float mouseX = (float) window.getRawMouseHook().getCursorX();
+            float mouseY = (float) window.getRawMouseHook().getCursorY();
+            float normMouseX = (mouseX / Math.max(1.0f, (float) width)) * 2.0f - 1.0f;
+            float normMouseY = (mouseY / Math.max(1.0f, (float) height)) * 2.0f - 1.0f;
 
             GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT | GL11C.GL_DEPTH_BUFFER_BIT);
+
+            ui.beginFrame(width, height, timeSeconds, normMouseX, normMouseY);
+            mainMenu.render(ui, width, height, mouseX, mouseY, deltaSeconds);
+            ui.endFrame();
 
             window.swapBuffersWithFenceSync();
         }
 
+        ui.destroy();
         window.destroy();
-        LOGGER.info("[Kinetic-Engine] Clean shutdown complete. Final camera orientation: yaw={}, pitch={}", cameraYaw, cameraPitch);
+        LOGGER.info("[Kinetic-Engine] Phase 2 clean shutdown complete.");
     }
 }
